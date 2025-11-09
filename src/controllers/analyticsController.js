@@ -684,9 +684,231 @@ const calculateAge = (dateOfBirth) => {
     return age;
 };
 
+// @desc    Get referral trends analytics
+// @route   GET /api/analytics/referral-trends
+// @access  Private (Super Admin only)
+const getReferralTrends = async (req, res) => {
+    try {
+        const { period = '30' } = req.query; // days
+        const days = parseInt(period);
+        const startDate = new Date();
+        startDate.setDate(startDate.getDate() - days);
+
+        // Get referral counts by status
+        const statusCounts = await Referral.aggregate([
+            { $match: { createdAt: { $gte: startDate } } },
+            { $group: { _id: '$status', count: { $sum: 1 } } }
+        ]);
+
+        // Get referral counts by priority
+        const priorityCounts = await Referral.aggregate([
+            { $match: { createdAt: { $gte: startDate } } },
+            { $group: { _id: '$priority', count: { $sum: 1 } } }
+        ]);
+
+        // Get referral counts by specialty
+        const specialtyCounts = await Referral.aggregate([
+            { $match: { createdAt: { $gte: startDate } } },
+            { $group: { _id: '$specialty', count: { $sum: 1 } } },
+            { $sort: { count: -1 } },
+            { $limit: 10 }
+        ]);
+
+        // Get daily referral trends
+        const dailyTrends = await Referral.aggregate([
+            { $match: { createdAt: { $gte: startDate } } },
+            {
+                $group: {
+                    _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } },
+                    count: { $sum: 1 }
+                }
+            },
+            { $sort: { _id: 1 } }
+        ]);
+
+        // Get referral completion rate
+        const totalReferrals = await Referral.countDocuments({ createdAt: { $gte: startDate } });
+        const completedReferrals = await Referral.countDocuments({
+            createdAt: { $gte: startDate },
+            status: 'completed'
+        });
+        const completionRate = totalReferrals > 0 ? (completedReferrals / totalReferrals) * 100 : 0;
+
+        res.json({
+            success: true,
+            data: {
+                statusCounts: statusCounts.reduce((acc, item) => {
+                    acc[item._id] = item.count;
+                    return acc;
+                }, {}),
+                priorityCounts: priorityCounts.reduce((acc, item) => {
+                    acc[item._id] = item.count;
+                    return acc;
+                }, {}),
+                specialtyCounts: specialtyCounts.map(item => ({
+                    specialty: item._id,
+                    count: item.count
+                })),
+                dailyTrends: dailyTrends.map(item => ({
+                    date: item._id,
+                    count: item.count
+                })),
+                completionRate: Math.round(completionRate * 100) / 100,
+                totalReferrals,
+                completedReferrals
+            }
+        });
+    } catch (error) {
+        console.error('Get referral trends error:', error);
+        res.status(500).json({
+            success: false,
+            message: 'Error fetching referral trends',
+            error: error.message
+        });
+    }
+};
+
+// @desc    Get user activity patterns
+// @route   GET /api/analytics/user-activity
+// @access  Private (Super Admin only)
+const getUserActivityPatterns = async (req, res) => {
+    try {
+        const { period = '30' } = req.query; // days
+        const days = parseInt(period);
+        const startDate = new Date();
+        startDate.setDate(startDate.getDate() - days);
+
+        // Get user registrations by role
+        const registrationsByRole = await User.aggregate([
+            { $match: { createdAt: { $gte: startDate } } },
+            { $group: { _id: '$role', count: { $sum: 1 } } }
+        ]);
+
+        // Get daily user registrations
+        const dailyRegistrations = await User.aggregate([
+            { $match: { createdAt: { $gte: startDate } } },
+            {
+                $group: {
+                    _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt' } },
+                    count: { $sum: 1 }
+                }
+            },
+            { $sort: { _id: 1 } }
+        ]);
+
+        // Get user activity by approval status
+        const activityByStatus = await User.aggregate([
+            { $match: { createdAt: { $gte: startDate } } },
+            { $group: { _id: '$approvalStatus', count: { $sum: 1 } } }
+        ]);
+
+        // Get active users count
+        const activeUsers = await User.countDocuments({
+            isActive: true,
+            approvalStatus: 'approved'
+        });
+
+        // Get pending approvals count
+        const pendingApprovals = await User.countDocuments({
+            approvalStatus: 'pending'
+        });
+
+        res.json({
+            success: true,
+            data: {
+                registrationsByRole: registrationsByRole.reduce((acc, item) => {
+                    acc[item._id] = item.count;
+                    return acc;
+                }, {}),
+                dailyRegistrations: dailyRegistrations.map(item => ({
+                    date: item._id,
+                    count: item.count
+                })),
+                activityByStatus: activityByStatus.reduce((acc, item) => {
+                    acc[item._id] = item.count;
+                    return acc;
+                }, {}),
+                activeUsers,
+                pendingApprovals,
+                totalUsers: await User.countDocuments()
+            }
+        });
+    } catch (error) {
+        console.error('Get user activity patterns error:', error);
+        res.status(500).json({
+            success: false,
+            message: 'Error fetching user activity patterns',
+            error: error.message
+        });
+    }
+};
+
+// @desc    Get system performance metrics
+// @route   GET /api/analytics/system-performance
+// @access  Private (Super Admin only)
+const getSystemPerformanceMetrics = async (req, res) => {
+    try {
+        // Get system health
+        const systemHealth = await getSystemHealth();
+
+        // Get database statistics
+        const dbStats = {
+            totalUsers: await User.countDocuments(),
+            totalHospitals: await Hospital.countDocuments({ status: 'approved' }),
+            totalReferrals: await Referral.countDocuments(),
+            totalPatients: await User.countDocuments({ role: 'patient' })
+        };
+
+        // Get growth metrics
+        const monthlyGrowth = {
+            hospitals: await getMonthlyGrowth(Hospital),
+            users: await getMonthlyGrowth(User),
+            referrals: await getMonthlyGrowth(Referral)
+        };
+
+        // Get recent activity (last 24 hours)
+        const oneDayAgo = new Date();
+        oneDayAgo.setDate(oneDayAgo.getDate() - 1);
+        const recentActivity = {
+            newUsers: await User.countDocuments({ createdAt: { $gte: oneDayAgo } }),
+            newHospitals: await Hospital.countDocuments({ createdAt: { $gte: oneDayAgo } }),
+            newReferrals: await Referral.countDocuments({ createdAt: { $gte: oneDayAgo } })
+        };
+
+        // Get pending items
+        const pendingItems = {
+            hospitals: await Hospital.countDocuments({ status: 'pending' }),
+            users: await User.countDocuments({ approvalStatus: 'pending' }),
+            referrals: await Referral.countDocuments({ status: 'pending' })
+        };
+
+        res.json({
+            success: true,
+            data: {
+                systemHealth,
+                dbStats,
+                monthlyGrowth,
+                recentActivity,
+                pendingItems,
+                timestamp: new Date().toISOString()
+            }
+        });
+    } catch (error) {
+        console.error('Get system performance metrics error:', error);
+        res.status(500).json({
+            success: false,
+            message: 'Error fetching system performance metrics',
+            error: error.message
+        });
+    }
+};
+
 module.exports = {
     getSuperAdminDashboard,
     getHospitalDashboard,
     getDoctorDashboard,
-    getPatientDashboard
+    getPatientDashboard,
+    getReferralTrends,
+    getUserActivityPatterns,
+    getSystemPerformanceMetrics
 };

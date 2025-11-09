@@ -2,10 +2,11 @@ const Hospital = require('../models/Hospital');
 const User = require('../models/User');
 const { sendEmail, emailTemplates } = require('../config/email');
 
-// Create hospital (public registration)
+// Create hospital (public registration or super admin)
 const createHospital = async (req, res) => {
     try {
         const hospitalData = req.body;
+        const isSuperAdmin = req.user && req.user.role === 'super_admin';
 
         // Check if hospital with same email already exists
         const existingHospital = await Hospital.findOne({ email: hospitalData.email });
@@ -16,34 +17,42 @@ const createHospital = async (req, res) => {
             });
         }
 
+        // Determine status: super admin can set it, otherwise default to 'pending'
+        const status = (isSuperAdmin && hospitalData.status) ? hospitalData.status : 'pending';
+
         // Create hospital
         const hospital = new Hospital({
             ...hospitalData,
-            status: 'pending'
+            status: status
         });
 
         await hospital.save();
 
-        // Create hospital user
-        const hospitalUser = new User({
-            firstName: hospitalData.firstName || 'Hospital',
-            lastName: hospitalData.lastName || 'Manager',
-            email: hospitalData.email,
-            password: hospitalData.password || 'TempPassword123',
-            phone: hospitalData.phone,
-            role: 'hospital',
-            hospitalId: hospital._id,
-            approvalStatus: 'pending'
-        });
+        // Create hospital user if admin details are provided
+        let hospitalUser = null;
+        if (hospitalData.firstName && hospitalData.lastName && hospitalData.password) {
+            hospitalUser = new User({
+                firstName: hospitalData.firstName,
+                lastName: hospitalData.lastName,
+                email: hospitalData.email,
+                password: hospitalData.password,
+                phone: hospitalData.phone,
+                role: 'hospital',
+                hospitalId: hospital._id,
+                approvalStatus: status === 'approved' ? 'approved' : 'pending'
+            });
 
-        await hospitalUser.save();
+            await hospitalUser.save();
+        }
 
         res.status(201).json({
             success: true,
-            message: 'Hospital registered successfully. Awaiting approval.',
+            message: isSuperAdmin
+                ? `Hospital created successfully${status === 'approved' ? ' and approved' : ''}.`
+                : 'Hospital registered successfully. Awaiting approval.',
             data: {
                 hospital: hospital,
-                userId: hospitalUser._id
+                userId: hospitalUser?._id || null
             }
         });
     } catch (error) {
@@ -59,15 +68,26 @@ const createHospital = async (req, res) => {
 // Get all hospitals (super admin)
 const getHospitals = async (req, res) => {
     try {
-        const { status, page = 1, limit = 10 } = req.query;
+        const { status, page = 1, limit = 10, search } = req.query;
 
         const filter = {};
         if (status) {
             filter.status = status;
         }
 
+        // Add search functionality
+        if (search) {
+            filter.$or = [
+                { name: { $regex: search, $options: 'i' } },
+                { email: { $regex: search, $options: 'i' } },
+                { phone: { $regex: search, $options: 'i' } },
+                { 'address.city': { $regex: search, $options: 'i' } },
+                { 'address.state': { $regex: search, $options: 'i' } },
+                { 'address.street': { $regex: search, $options: 'i' } }
+            ];
+        }
+
         const hospitals = await Hospital.find(filter)
-            .populate('adminId', 'firstName lastName email')
             .populate('approvedBy', 'firstName lastName')
             .sort({ createdAt: -1 })
             .limit(limit * 1)
@@ -102,7 +122,6 @@ const getHospitalById = async (req, res) => {
         const { id } = req.params;
 
         const hospital = await Hospital.findById(id)
-            .populate('adminId', 'firstName lastName email')
             .populate('approvedBy', 'firstName lastName');
 
         if (!hospital) {
@@ -141,18 +160,26 @@ const updateHospital = async (req, res) => {
         }
 
         // Check if user has permission to update this hospital
-        if (req.user.role === 'hospital_admin' && hospital._id.toString() !== req.user.hospitalId.toString()) {
+        if (req.user.role === 'hospital' && hospital._id.toString() !== req.user.hospitalId.toString()) {
             return res.status(403).json({
                 success: false,
                 message: 'Not authorized to update this hospital'
             });
         }
 
+        // Remove empty string values for optional fields
+        if (updateData.website === '') {
+            updateData.website = undefined;
+        }
+        if (updateData.description === '') {
+            updateData.description = undefined;
+        }
+
         const updatedHospital = await Hospital.findByIdAndUpdate(
             id,
             updateData,
             { new: true, runValidators: true }
-        ).populate('adminId', 'firstName lastName email');
+        ).populate('approvedBy', 'firstName lastName');
 
         res.json({
             success: true,
@@ -173,6 +200,7 @@ const updateHospital = async (req, res) => {
 const deleteHospital = async (req, res) => {
     try {
         const { id } = req.params;
+        const { deleteUsers = false } = req.body; // Option to delete associated users
 
         const hospital = await Hospital.findById(id);
         if (!hospital) {
@@ -182,20 +210,34 @@ const deleteHospital = async (req, res) => {
             });
         }
 
-        // Check if hospital has any users
-        const userCount = await User.countDocuments({ hospitalId: id });
-        if (userCount > 0) {
-            return res.status(400).json({
-                success: false,
-                message: 'Cannot delete hospital with associated users'
-            });
+        // Check if hospital has any users (doctors or hospital users)
+        const associatedUsers = await User.find({
+            $or: [
+                { hospitalId: id },
+                { role: 'hospital', hospitalId: id }
+            ]
+        });
+
+        if (associatedUsers.length > 0) {
+            if (!deleteUsers) {
+                return res.status(400).json({
+                    success: false,
+                    message: `Cannot delete hospital with ${associatedUsers.length} associated user(s). Please remove all associated users first, or set deleteUsers=true to delete them along with the hospital.`,
+                    associatedUsersCount: associatedUsers.length
+                });
+            }
+
+            // Delete all associated users if deleteUsers is true
+            const userIds = associatedUsers.map(user => user._id);
+            await User.deleteMany({ _id: { $in: userIds } });
         }
 
+        // Delete the hospital
         await Hospital.findByIdAndDelete(id);
 
         res.json({
             success: true,
-            message: 'Hospital deleted successfully'
+            message: `Hospital and ${associatedUsers.length > 0 ? associatedUsers.length + ' associated user(s) ' : ''}deleted successfully`
         });
     } catch (error) {
         console.error('Delete hospital error:', error);

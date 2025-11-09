@@ -5,7 +5,10 @@ const {
     getSuperAdminDashboard,
     getHospitalDashboard,
     getDoctorDashboard,
-    getPatientDashboard
+    getPatientDashboard,
+    getReferralTrends,
+    getUserActivityPatterns,
+    getSystemPerformanceMetrics
 } = require('../controllers/analyticsController');
 
 // @route   GET /api/analytics/super-admin-dashboard
@@ -48,5 +51,20 @@ router.get('/patients', (req, res) => {
 router.get('/reports', (req, res) => {
     res.json({ message: 'Get reports endpoint - to be implemented' });
 });
+
+// @route   GET /api/analytics/referral-trends
+// @desc    Get referral trends analytics
+// @access  Private (Super Admin only)
+router.get('/referral-trends', protect, authorize('super_admin'), getReferralTrends);
+
+// @route   GET /api/analytics/user-activity
+// @desc    Get user activity patterns
+// @access  Private (Super Admin only)
+router.get('/user-activity', protect, authorize('super_admin'), getUserActivityPatterns);
+
+// @route   GET /api/analytics/system-performance
+// @desc    Get system performance metrics
+// @access  Private (Super Admin only)
+router.get('/system-performance', protect, authorize('super_admin'), getSystemPerformanceMetrics);
 
 module.exports = router;

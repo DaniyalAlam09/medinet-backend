@@ -33,27 +33,40 @@ const checkApprovalStatus = async (req, res, next) => {
         }
 
         if (user.role === 'doctor') {
-            // Doctors need to be approved by hospital
+            // Doctors need to be approved
             if (user.approvalStatus !== 'approved') {
-                return res.status(403).json({
-                    success: false,
-                    message: 'Your doctor registration is pending approval from Hospital. Please wait for approval.',
-                    requiresApproval: true,
-                    approvalType: 'doctor',
-                    status: user.approvalStatus
-                });
+                // Determine who approves based on practice type
+                if (user.practiceType === 'own_clinic') {
+                    return res.status(403).json({
+                        success: false,
+                        message: 'Your doctor registration is pending approval from Super Admin. Please wait for approval.',
+                        requiresApproval: true,
+                        approvalType: 'doctor_clinic',
+                        status: user.approvalStatus
+                    });
+                } else {
+                    return res.status(403).json({
+                        success: false,
+                        message: 'Your doctor registration is pending approval from Hospital. Please wait for approval.',
+                        requiresApproval: true,
+                        approvalType: 'doctor',
+                        status: user.approvalStatus
+                    });
+                }
             }
 
-            // Also check if their hospital is approved
-            const hospital = await Hospital.findById(user.hospitalId);
-            if (!hospital || hospital.status !== 'approved') {
-                return res.status(403).json({
-                    success: false,
-                    message: 'Your hospital is not approved yet. Please wait for hospital approval.',
-                    requiresApproval: true,
-                    approvalType: 'hospital',
-                    status: hospital?.status || 'not_found'
-                });
+            // Only check hospital approval if doctor is associated with a hospital
+            if (user.practiceType === 'hospital' && user.hospitalId) {
+                const hospital = await Hospital.findById(user.hospitalId);
+                if (!hospital || hospital.status !== 'approved') {
+                    return res.status(403).json({
+                        success: false,
+                        message: 'Your hospital is not approved yet. Please wait for hospital approval.',
+                        requiresApproval: true,
+                        approvalType: 'hospital',
+                        status: hospital?.status || 'not_found'
+                    });
+                }
             }
         }
 
