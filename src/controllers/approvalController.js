@@ -1,5 +1,6 @@
 const User = require('../models/User');
 const Hospital = require('../models/Hospital');
+const Clinic = require('../models/Clinic');
 const { sendEmail, emailTemplates } = require('../config/email');
 
 // Get all pending users (for super admin)
@@ -14,6 +15,7 @@ const getPendingUsers = async (req, res) => {
 
         const users = await User.find(filter)
             .populate('hospitalId', 'name address')
+            .populate('clinicId', 'name address')
             .select('-password')
             .sort({ createdAt: -1 })
             .limit(limit * 1)

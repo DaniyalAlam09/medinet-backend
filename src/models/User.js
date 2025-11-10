@@ -85,12 +85,25 @@ const userSchema = new mongoose.Schema({
         maxlength: [500, 'Rejection reason cannot exceed 500 characters']
     },
     // Role-specific fields
+    // Doctor practice type: own_clinic or hospital
+    practiceType: {
+        type: String,
+        enum: ['own_clinic', 'hospital'],
+        required: function () {
+            return this.role === 'doctor';
+        }
+    },
     hospitalId: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'Hospital',
         required: function () {
-            return this.role === 'doctor';
+            return this.role === 'doctor' && this.practiceType === 'hospital';
         }
+    },
+    clinicId: {
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'Clinic',
+        // Not required in schema - will be validated in controller after clinic creation
     },
     licenseNumber: {
         type: String,
@@ -163,6 +176,8 @@ const userSchema = new mongoose.Schema({
 // Note: `unique: true` on the email field already creates an index for email
 userSchema.index({ role: 1 });
 userSchema.index({ hospitalId: 1 });
+userSchema.index({ clinicId: 1 });
+userSchema.index({ practiceType: 1 });
 
 // Hash password before saving
 userSchema.pre('save', async function (next) {

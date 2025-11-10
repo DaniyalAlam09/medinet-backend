@@ -11,8 +11,8 @@ const {
     getApprovedHospitals
 } = require('../controllers/hospitalController');
 
-const { protect, authorize, protectWithApproval } = require('../middleware/auth');
-const { validateHospital } = require('../middleware/validation');
+const { protect, authorize, protectWithApproval, optionalAuth } = require('../middleware/auth');
+const { validateHospital, validateHospitalUpdate } = require('../middleware/validation');
 
 /**
  * @swagger
@@ -25,8 +25,10 @@ const { validateHospital } = require('../middleware/validation');
  * @swagger
  * /api/hospitals:
  *   post:
- *     summary: Create a new hospital (Public - for registration)
+ *     summary: Create a new hospital (Public - for registration, or Super Admin)
  *     tags: [Hospitals]
+ *     security:
+ *       - bearerAuth: []
  *     requestBody:
  *       required: true
  *       content:
@@ -56,7 +58,19 @@ const { validateHospital } = require('../middleware/validation');
  *             schema:
  *               $ref: '#/components/schemas/Error'
  */
-router.post('/', validateHospital, createHospital);
+// Allow both public (for registration) and authenticated super admin access
+// Use optionalAuth to allow both authenticated and unauthenticated requests
+router.post('/', optionalAuth, validateHospital, (req, res, next) => {
+    // If user is authenticated, they must be super admin
+    if (req.user && req.user.role !== 'super_admin') {
+        return res.status(403).json({
+            success: false,
+            message: 'Only super admins can create hospitals through this endpoint'
+        });
+    }
+    // If not authenticated, allow public access (for registration)
+    next();
+}, createHospital);
 
 /**
  * @swagger
@@ -226,7 +240,7 @@ router.get('/:id', protectWithApproval, getHospitalById);
  *       404:
  *         description: Hospital not found
  */
-router.put('/:id', protectWithApproval, authorize('super_admin', 'hospital_admin'), validateHospital, updateHospital);
+router.put('/:id', protectWithApproval, authorize('super_admin', 'hospital'), validateHospitalUpdate, updateHospital);
 
 /**
  * @swagger

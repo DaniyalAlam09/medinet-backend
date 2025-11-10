@@ -1,4 +1,5 @@
 const User = require('../models/User');
+const Clinic = require('../models/Clinic');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const { sendEmail } = require('../config/email');
@@ -41,7 +42,9 @@ const sendTokenResponse = (user, statusCode, res) => {
                 isActive: user.isActive,
                 isEmailVerified: user.isEmailVerified,
                 approvalStatus: user.approvalStatus,
+                practiceType: user.practiceType,
                 hospitalId: user.hospitalId,
+                clinicId: user.clinicId,
                 licenseNumber: user.licenseNumber,
                 specialization: user.specialization,
                 yearsOfExperience: user.yearsOfExperience,
@@ -69,6 +72,13 @@ const register = async (req, res) => {
             gender,
             address,
             hospitalId,
+            practiceType,
+            clinicName,
+            clinicAddress,
+            clinicPhone,
+            clinicEmail,
+            clinicWebsite,
+            clinicDescription,
             licenseNumber,
             specialization,
             yearsOfExperience,
@@ -129,13 +139,43 @@ const register = async (req, res) => {
 
         // Add role-specific fields
         if (role === 'doctor') {
-            if (!hospitalId) {
+            // Validate practice type
+            if (!practiceType || !['own_clinic', 'hospital'].includes(practiceType)) {
                 return res.status(400).json({
                     success: false,
-                    message: 'Hospital ID is required for doctors'
+                    message: 'Practice type is required and must be either "own_clinic" or "hospital"'
                 });
             }
-            userData.hospitalId = hospitalId;
+            userData.practiceType = practiceType;
+
+            // Handle own clinic - we'll create clinic after user is created
+            if (practiceType === 'own_clinic') {
+                if (!clinicName || !clinicAddress) {
+                    return res.status(400).json({
+                        success: false,
+                        message: 'Clinic name and address are required when selecting own clinic'
+                    });
+                }
+                // Store clinic data to create after user is created
+                userData._tempClinicData = {
+                    name: clinicName,
+                    address: clinicAddress,
+                    phone: clinicPhone,
+                    email: clinicEmail,
+                    website: clinicWebsite,
+                    description: clinicDescription
+                };
+            }
+            // Handle hospital
+            else if (practiceType === 'hospital') {
+                if (!hospitalId) {
+                    return res.status(400).json({
+                        success: false,
+                        message: 'Hospital ID is required when selecting hospital practice'
+                    });
+                }
+                userData.hospitalId = hospitalId;
+            }
         }
 
         if (role === 'doctor') {
@@ -190,7 +230,9 @@ const register = async (req, res) => {
         if (userData.role === 'hospital') {
             userData.approvalStatus = 'pending'; // Will be approved when hospital is approved
         } else if (userData.role === 'doctor') {
-            userData.approvalStatus = 'pending'; // Needs hospital admin approval
+            // Doctors with own clinic need super admin approval
+            // Doctors in hospital need hospital approval
+            userData.approvalStatus = 'pending';
         } else if (userData.role === 'patient') {
             userData.approvalStatus = 'approved'; // Patients don't need approval
         } else if (userData.role === 'super_admin') {
@@ -198,6 +240,41 @@ const register = async (req, res) => {
         }
 
         const user = await User.create(userData);
+
+        // If doctor has own clinic, create clinic now that user exists
+        if (role === 'doctor' && practiceType === 'own_clinic' && userData._tempClinicData) {
+            try {
+                const clinic = await Clinic.create({
+                    ...userData._tempClinicData,
+                    ownerId: user._id
+                });
+
+                // Update user with clinicId
+                user.clinicId = clinic._id;
+                await user.save();
+            } catch (clinicError) {
+                // If clinic creation fails, delete the user to maintain data consistency
+                await User.findByIdAndDelete(user._id);
+                return res.status(500).json({
+                    success: false,
+                    message: 'Error creating clinic',
+                    error: clinicError.message
+                });
+            }
+
+            // Remove temp data
+            delete userData._tempClinicData;
+        }
+
+        // Validate that clinicId is set for own_clinic doctors
+        if (role === 'doctor' && practiceType === 'own_clinic' && !user.clinicId) {
+            // This shouldn't happen, but just in case
+            await User.findByIdAndDelete(user._id);
+            return res.status(500).json({
+                success: false,
+                message: 'Clinic ID was not set for doctor with own clinic'
+            });
+        }
 
         // Generate email verification token
         const emailVerificationToken = crypto.randomBytes(20).toString('hex');
